@@ -3,6 +3,7 @@ package safety
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,6 +119,94 @@ func (v *Validator) ValidateFileUnchanged(targetPath string, expectedSize int64,
 			logger.Errorf("safety", "File device ID changed: %s (expected %d, got %d)", targetPath, expectedDev, stat.Dev)
 			return fmt.Errorf("%w: device ID changed from %d to %d for %s", ErrFileModifiedOnDisk, expectedDev, stat.Dev, targetPath)
 		}
+	}
+
+	return nil
+}
+
+// ValidateDirectoryUnchanged checks that a media directory bundle still matches
+// its recorded identity (inode, device), cumulative media/sidecar size, and latest file mtime.
+func (v *Validator) ValidateDirectoryUnchanged(targetPath string, expectedSize int64, expectedLatestMtime int64, expectedInode uint64, expectedDev uint64) error {
+	fi, err := os.Stat(targetPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			logger.Errorf("safety", "Target directory vanished before deletion: %s", targetPath)
+			return fmt.Errorf("%w: %s", ErrFileNotFound, targetPath)
+		}
+		logger.Errorf("safety", "Failed to stat directory %s: %v", targetPath, err)
+		return fmt.Errorf("failed to stat directory %s: %w", targetPath, err)
+	}
+
+	if !fi.IsDir() {
+		logger.Errorf("safety", "Expected directory bundle but found non-directory: %s", targetPath)
+		return fmt.Errorf("%w: expected directory at %s", ErrFileModifiedOnDisk, targetPath)
+	}
+
+	if stat, ok := fi.Sys().(*syscall.Stat_t); ok {
+		if expectedInode > 0 && uint64(stat.Ino) != expectedInode {
+			logger.Errorf("safety", "Directory inode changed: %s (expected %d, got %d)", targetPath, expectedInode, stat.Ino)
+			return fmt.Errorf("%w: directory inode changed from %d to %d for %s", ErrFileModifiedOnDisk, expectedInode, stat.Ino, targetPath)
+		}
+		if expectedDev > 0 && uint64(stat.Dev) != expectedDev {
+			logger.Errorf("safety", "Directory device ID changed: %s (expected %d, got %d)", targetPath, expectedDev, stat.Dev)
+			return fmt.Errorf("%w: directory device ID changed from %d to %d for %s", ErrFileModifiedOnDisk, expectedDev, stat.Dev, targetPath)
+		}
+	}
+
+	var totalSize int64
+	var latestMtime int64
+
+	walkErr := filepath.WalkDir(targetPath, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") && path != targetPath {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") {
+			return nil
+		}
+
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if constants.IncompleteExtensions[ext] {
+			return nil
+		}
+		if !constants.MediaExtensions[ext] && !constants.SidecarExtensions[ext] {
+			return nil
+		}
+
+		// Ensure no contained symlink escapes the source root
+		if d.Type()&os.ModeSymlink != 0 {
+			if _, err := v.ValidatePathSafety(path); err != nil {
+				return err
+			}
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		totalSize += info.Size()
+		if info.ModTime().Unix() > latestMtime {
+			latestMtime = info.ModTime().Unix()
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return fmt.Errorf("failed to verify directory bundle %s: %w", targetPath, walkErr)
+	}
+
+	if totalSize != expectedSize {
+		logger.Errorf("safety", "Directory bundle size drifted on disk: %s (expected %d, got %d)", targetPath, expectedSize, totalSize)
+		return fmt.Errorf("%w: directory size changed from %d to %d bytes for %s", ErrFileModifiedOnDisk, expectedSize, totalSize, targetPath)
+	}
+
+	if expectedLatestMtime > 0 && latestMtime != expectedLatestMtime {
+		logger.Errorf("safety", "Directory bundle mtime drifted on disk: %s (expected %d, got %d)", targetPath, expectedLatestMtime, latestMtime)
+		return fmt.Errorf("%w: directory latest mtime changed from %d to %d for %s", ErrFileModifiedOnDisk, expectedLatestMtime, latestMtime, targetPath)
 	}
 
 	return nil

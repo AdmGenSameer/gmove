@@ -103,6 +103,9 @@ func (m *MockClient) Copy(ctx context.Context, srcPath, dstRemotePath string, op
 
 func (m *MockClient) Check(ctx context.Context, srcPath, dstRemotePath string, oneWay bool) (*CheckResult, error) {
 	m.mu.Lock()
+	m.RecordedArgs = append(m.RecordedArgs, []string{"check", srcPath, dstRemotePath})
+	m.mu.Unlock()
+	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if m.FailCheck {

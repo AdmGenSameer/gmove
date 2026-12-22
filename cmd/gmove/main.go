@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/AdmGenSameer/gmove/internal/bridge"
 	"github.com/AdmGenSameer/gmove/internal/config"
 	"github.com/AdmGenSameer/gmove/internal/constants"
 	"github.com/AdmGenSameer/gmove/internal/daemon"
@@ -174,6 +175,9 @@ func run(args []string) error {
 			return cmdUninstall(subParams)
 		case "config":
 			return cmdConfig(cfg, resolvedPath, rcloneClient, subParams)
+		case "tui-bridge":
+			srv := bridge.NewServer(cfg, resolvedPath, repo, rcloneClient, deleter)
+			return srv.Run()
 		case "help", "--help", "-h":
 			printUsage()
 			return nil

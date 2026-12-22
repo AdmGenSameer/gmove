@@ -29,7 +29,13 @@ func (v *Verifier) VerifyItem(ctx context.Context, item *database.TransferItem, 
 	logger.For("verifier").WithOp(item.OperationID).Infof("Starting verification for item #%d (%s)", item.ID, item.RelativePath)
 	_ = v.repo.UpdateItemStatus(item.ID, constants.StatusVerifying, constants.VerifUnverified, "")
 
-	dstPath := fmt.Sprintf("%s/%s", remoteDest, item.DestinationRelPath)
+	// Match transfer/manager.go destination semantics:
+	// - Directory bundle: check sourceDir against remoteDest/relativePath
+	// - Single file: check sourceFile against remoteDest (parent remote folder)
+	dstPath := remoteDest
+	if item.IsDirectory {
+		dstPath = fmt.Sprintf("%s/%s", remoteDest, item.DestinationRelPath)
+	}
 	res, err := v.rcloneClient.Check(ctx, item.SourceAbsPath, dstPath, true)
 	if err != nil {
 		errStr := fmt.Sprintf("verification failed: %v", err)

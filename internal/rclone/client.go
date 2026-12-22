@@ -201,6 +201,10 @@ func (c *SubprocessClient) Copy(ctx context.Context, srcPath, dstRemotePath stri
 				logger.Errorf("rclone", "rclone %s: %s", entry.Level, entry.Msg)
 				if strings.Contains(entry.Msg, "userRateLimitExceeded") || strings.Contains(entry.Msg, "quotaExceeded") {
 					logger.Errorf("rclone", "750GB daily Google Drive quota or API rate limit exceeded: %s", entry.Msg)
+					if cmd.Process != nil {
+						_ = cmd.Process.Kill()
+					}
+					_ = cmd.Wait()
 					return ErrQuotaExceeded
 				}
 			}
@@ -235,6 +239,9 @@ func (c *SubprocessClient) Copy(ctx context.Context, srcPath, dstRemotePath stri
 		}
 		if detail != "" {
 			logger.Errorf("rclone", "Copy failed with message (%s -> %s): %s (%v)", srcPath, dstRemotePath, detail, err)
+			if strings.Contains(detail, "rclone.conf") && strings.Contains(strings.ToLower(detail), "permission denied") {
+				return fmt.Errorf("rclone config permission denied (%s) — fix file ownership/chmod or run gmove as the user owning rclone.conf", detail)
+			}
 			return fmt.Errorf("rclone copy failed: %s", detail)
 		}
 		logger.Errorf("rclone", "Copy failed (%s -> %s): %v", srcPath, dstRemotePath, err)
@@ -277,8 +284,9 @@ func (c *SubprocessClient) Check(ctx context.Context, srcPath, dstRemotePath str
 		line := scanner.Bytes()
 		var entry rcloneLogEntry
 		if err := json.Unmarshal(line, &entry); err == nil {
-			if entry.Level == "error" || entry.Level == "fatal" {
+			if entry.Level == "error" || entry.Level == "fatal" || entry.Level == "critical" {
 				lastCheckErr = entry.Msg
+				logger.Errorf("rclone", "rclone check %s: %s", entry.Level, entry.Msg)
 			}
 			msg := entry.Msg
 			if strings.Contains(msg, "differences found") {

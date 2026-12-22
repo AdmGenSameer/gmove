@@ -113,23 +113,56 @@ func (d *Deleter) Execute(req *DeleteRequest) (*DeleteResult, error) {
 		}
 
 		// 5. Re-stat and verify identity (size, mtime, inode) immediately before unlinking
-		if err := d.validator.ValidateFileUnchanged(safePath, item.SizeBytes, item.MtimeEpoch, item.Inode, item.DeviceID); err != nil {
-			logger.For("deleter").WithOp(req.OperationID).Errorf("Drift check failed before deletion for item #%d (%s): %v", item.ID, safePath, err)
-			result.Failed = append(result.Failed, &FailedDeletion{
-				Item:   item,
-				Reason: fmt.Sprintf("liveness/drift check failed: %v", err),
-			})
-			continue
+		// Also treat actual directories as bundles even for legacy DB records where IsDirectory may be false.
+		fi, statErr := os.Stat(safePath)
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				logger.For("deleter").WithOp(req.OperationID).Errorf("Target vanished before deletion for item #%d (%s)", item.ID, safePath)
+				result.Failed = append(result.Failed, &FailedDeletion{
+					Item:   item,
+					Reason: fmt.Sprintf("liveness/drift check failed: %v: %s", safety.ErrFileNotFound, safePath),
+				})
+				continue
+			}
 		}
+		isDirBundle := item.IsDirectory || (statErr == nil && fi.IsDir())
 
-		// 6. Delete the file from local filesystem
-		if err := os.Remove(safePath); err != nil {
-			logger.For("deleter").WithOp(req.OperationID).Errorf("os.Remove failed for item #%d (%s): %v", item.ID, safePath, err)
-			result.Failed = append(result.Failed, &FailedDeletion{
-				Item:   item,
-				Reason: fmt.Sprintf("os.Remove failed: %v", err),
-			})
-			continue
+		if isDirBundle {
+			if err := d.validator.ValidateDirectoryUnchanged(safePath, item.SizeBytes, item.MtimeEpoch, item.Inode, item.DeviceID); err != nil {
+				logger.For("deleter").WithOp(req.OperationID).Errorf("Drift check failed before deletion for directory item #%d (%s): %v", item.ID, safePath, err)
+				result.Failed = append(result.Failed, &FailedDeletion{
+					Item:   item,
+					Reason: fmt.Sprintf("liveness/drift check failed: %v", err),
+				})
+				continue
+			}
+			// 6. Delete the verified directory bundle from local filesystem
+			if err := os.RemoveAll(safePath); err != nil {
+				logger.For("deleter").WithOp(req.OperationID).Errorf("os.RemoveAll failed for item #%d (%s): %v", item.ID, safePath, err)
+				result.Failed = append(result.Failed, &FailedDeletion{
+					Item:   item,
+					Reason: fmt.Sprintf("os.RemoveAll failed: %v", err),
+				})
+				continue
+			}
+		} else {
+			if err := d.validator.ValidateFileUnchanged(safePath, item.SizeBytes, item.MtimeEpoch, item.Inode, item.DeviceID); err != nil {
+				logger.For("deleter").WithOp(req.OperationID).Errorf("Drift check failed before deletion for item #%d (%s): %v", item.ID, safePath, err)
+				result.Failed = append(result.Failed, &FailedDeletion{
+					Item:   item,
+					Reason: fmt.Sprintf("liveness/drift check failed: %v", err),
+				})
+				continue
+			}
+			// 6. Delete the file from local filesystem
+			if err := os.Remove(safePath); err != nil {
+				logger.For("deleter").WithOp(req.OperationID).Errorf("os.Remove failed for item #%d (%s): %v", item.ID, safePath, err)
+				result.Failed = append(result.Failed, &FailedDeletion{
+					Item:   item,
+					Reason: fmt.Sprintf("os.Remove failed: %v", err),
+				})
+				continue
+			}
 		}
 
 		// 7. Clean up parent directory if empty (for directory-based bundles)
