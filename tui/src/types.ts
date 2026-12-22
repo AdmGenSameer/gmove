@@ -58,15 +58,23 @@ export interface TransferItem {
 }
 
 export interface InProgressFile {
-  Name?: string;
-  Bytes: number;
-  Size?: number;
+  name?: string;
+  bytes: number;
+  size?: number;
+  percentage?: number;
+  speed?: number;
+  eta?: number;
 }
 
 export interface TransferStats {
-  Speed: number;
-  ETA?: number | null;
-  InProgressFiles?: InProgressFile[];
+  bytes?: number;
+  totalBytes?: number;
+  speed: number;
+  eta?: number | null;
+  transfers?: number;
+  totalTransfers?: number;
+  errors?: number;
+  transferring?: InProgressFile[];
 }
 
 export interface FailedDeletion {

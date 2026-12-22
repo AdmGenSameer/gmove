@@ -405,7 +405,13 @@ export function useBridge(cfg, onEvent) {
                             type: 'transfer_event',
                             event_type: 'ITEM_PROGRESS',
                             item: current,
-                            stats: { Speed: speed, ETA: eta, InProgressFiles: [{ Bytes: fileBytes }] },
+                            stats: {
+                                bytes: fileBytes,
+                                totalBytes: current.size_bytes,
+                                speed,
+                                eta,
+                                transferring: [{ name: current.name, bytes: fileBytes, size: current.size_bytes, speed, eta }],
+                            },
                             total_bytes: totalBytes,
                             completed_bytes: completedBytes,
                         });

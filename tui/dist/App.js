@@ -209,13 +209,29 @@ export function App({ config }) {
                                 logs: nextLogs,
                             };
                         case 'ITEM_PROGRESS': {
-                            const curBytes = ev.stats?.InProgressFiles?.[0]?.Bytes ?? prev.currentBytes;
+                            const stats = ev.stats;
+                            const activeFile = stats?.transferring?.[0];
+                            // Prefer aggregate stats.bytes for the current rclone copy (handles multi-file bundles cleanly),
+                            // falling back to the active transferring file's bytes.
+                            const curBytes = typeof stats?.bytes === 'number' && stats.bytes > 0
+                                ? stats.bytes
+                                : activeFile?.bytes ?? prev.currentBytes;
+                            const curTotal = typeof stats?.totalBytes === 'number' && stats.totalBytes > 0
+                                ? stats.totalBytes
+                                : prev.currentTotal;
                             const completed = ev.completed_bytes ?? prev.overallBytes;
+                            const speed = typeof stats?.speed === 'number' && stats.speed > 0
+                                ? stats.speed
+                                : activeFile?.speed ?? prev.currentSpeed;
+                            const eta = typeof stats?.eta === 'number'
+                                ? stats.eta
+                                : activeFile?.eta ?? prev.currentETA;
                             return {
                                 ...prev,
                                 currentBytes: curBytes,
-                                currentSpeed: ev.stats?.Speed ?? prev.currentSpeed,
-                                currentETA: ev.stats?.ETA ?? prev.currentETA,
+                                currentTotal: curTotal,
+                                currentSpeed: speed,
+                                currentETA: eta,
                                 overallBytes: completed + curBytes,
                                 logs: nextLogs,
                             };
