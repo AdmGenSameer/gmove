@@ -109,9 +109,9 @@ func (c *SubprocessClient) AboutRemote(ctx context.Context, remote string) (*Rem
 	return info, nil
 }
 
-// ListJSON inspects remote directory contents.
+// ListJSON recursively inspects remote files with size and hash metadata.
 func (c *SubprocessClient) ListJSON(ctx context.Context, remotePath string) ([]*RemoteFileItem, error) {
-	cmd := exec.CommandContext(ctx, c.binaryPath, "lsjson", remotePath, "--hash")
+	cmd := exec.CommandContext(ctx, c.binaryPath, "lsjson", remotePath, "--recursive", "--files-only", "--hash")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, formatCmdError(fmt.Sprintf("failed to list remote path %s", remotePath), err)

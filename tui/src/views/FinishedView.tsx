@@ -35,7 +35,7 @@ export function FinishedView({
                 Operation #{detachedInfo.opId} is running safely in background (PID {detachedInfo.pid}).
               </Text>
               <Text color={theme.dim}>
-                You can close this terminal or run `gmove status` to check progress.
+                Safe to close this terminal. Run `gmove` anytime and press `v` to jump right back to live progress & logs!
               </Text>
             </Box>
           </>

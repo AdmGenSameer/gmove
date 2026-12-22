@@ -114,6 +114,32 @@ export interface TransferState {
   verifiedItems: TransferItem[];
 }
 
+export type RemoteCheckStatus =
+  | 'NEW'
+  | 'EXACT_MATCH'
+  | 'SIZE_CONFLICT'
+  | 'DUPLICATE_OTHER_PATH';
+
+export interface RemoteCheckResult {
+  relative_path: string;
+  status: RemoteCheckStatus;
+  matched_path?: string;
+  remote_size?: number;
+  local_size: number;
+  message?: string;
+}
+
+export interface ActiveOperationInfo {
+  op: Operation & { pid?: number };
+  alive: boolean;
+  verified_count: number;
+  failed_count: number;
+  pending_count: number;
+  total_items: number;
+  current_file?: string;
+  recent_logs?: string[];
+}
+
 export interface BridgeConfig {
   demo: boolean;
   binPath: string;

@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef } from 'react';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import readline from 'node:readline';
 import type {
+  ActiveOperationInfo,
   BridgeConfig,
   DeleteResult,
   DiskSpace,
   Library,
   MediaItem,
   Operation,
+  RemoteCheckResult,
   TransferItem,
   TransferStats,
 } from '../types.js';
@@ -20,8 +22,11 @@ export type BridgeEvent =
       remote: string;
       active_library?: string;
       libraries?: Library[];
+      active_operation?: ActiveOperationInfo | null;
     }
+  | { type: 'active_op_status'; active_operation?: ActiveOperationInfo | null }
   | { type: 'scan_result'; items?: MediaItem[]; disk?: DiskSpace | null; error?: string }
+  | { type: 'remote_check_result'; results?: RemoteCheckResult[]; error?: string }
   | { type: 'operation_prepared'; op?: Operation; db_items?: TransferItem[]; error?: string }
   | {
       type: 'transfer_event';
@@ -220,6 +225,7 @@ export function useBridge(cfg: BridgeConfig, onEvent: (ev: BridgeEvent) => void)
           remote: 'gdrive:Media/Movies',
           active_library: 'default',
           libraries: [...demoLibsRef.current],
+          active_operation: null,
         });
       }, 20);
       return () => {
@@ -413,6 +419,52 @@ export function useBridge(cfg: BridgeConfig, onEvent: (ev: BridgeEvent) => void)
               disk: DEMO_DISK,
             });
           }, 220);
+          return;
+        }
+
+        if (cmd === 'check_remote') {
+          const rels = (payload.relative_paths as string[]) || [];
+          const libItems = currentDemoItems().filter((it) => rels.includes(it.relative_path));
+          const results: RemoteCheckResult[] = libItems.map((it) => {
+            if (it.name.includes('Oppenheimer')) {
+              return {
+                relative_path: it.relative_path,
+                status: 'DUPLICATE_OTHER_PATH',
+                matched_path: 'Oppenheimer (2023)/Oppenheimer (2023) - 4K HDR.mkv',
+                remote_size: it.size_bytes,
+                local_size: it.size_bytes,
+                message: 'Identical file size already exists on remote at another path',
+              };
+            }
+            if (it.name.includes('Arrival')) {
+              return {
+                relative_path: it.relative_path,
+                status: 'EXACT_MATCH',
+                matched_path: it.relative_path,
+                remote_size: it.size_bytes,
+                local_size: it.size_bytes,
+                message: 'Already on remote at exact path & size (copy will skip, check will verify)',
+              };
+            }
+            if (it.name.includes('Blade.Runner')) {
+              return {
+                relative_path: it.relative_path,
+                status: 'SIZE_CONFLICT',
+                matched_path: it.relative_path,
+                remote_size: Math.round(it.size_bytes * 0.65),
+                local_size: it.size_bytes,
+                message: 'Same path exists on remote with different size (upload will overwrite)',
+              };
+            }
+            return {
+              relative_path: it.relative_path,
+              status: 'NEW',
+              local_size: it.size_bytes,
+            };
+          });
+          setTimeout(() => {
+            onEventRef.current({ type: 'remote_check_result', results });
+          }, 320);
           return;
         }
 

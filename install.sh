@@ -118,8 +118,15 @@ else
     INSTALL_DIR="$HOME/.local/bin"
 fi
 
-mkdir -p "$INSTALL_DIR"
+if [ "$EUID" -eq 0 ]; then
+    SHARE_DIR="/usr/local/share/gmove"
+else
+    SHARE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/gmove"
+fi
+
+mkdir -p "$INSTALL_DIR" "$SHARE_DIR"
 log_info "Installation destination: ${INSTALL_DIR}"
+log_info "Ink TUI destination:      ${SHARE_DIR}/tui"
 
 TMP_DIR="$(mktemp -d)"
 cleanup() {
@@ -173,6 +180,70 @@ install_go() {
     return 0
 }
 
+# Helper: Install official Node.js LTS directly from nodejs.org
+install_node() {
+    log_info "Downloading and installing official Node.js LTS..."
+
+    case "$TARGET_ARCH" in
+        amd64) NODE_ARCH="x64" ;;
+        arm64) NODE_ARCH="arm64" ;;
+        arm)   NODE_ARCH="armv7l" ;;
+        *)
+            log_error "Unsupported architecture for automatic Node.js install: ${TARGET_ARCH}"
+            return 1
+            ;;
+    esac
+
+    NODE_VERSION="v22.14.0"
+    if [ "$EUID" -eq 0 ]; then
+        NODE_PARENT_DIR="/usr/local"
+    else
+        NODE_PARENT_DIR="$HOME/.local"
+    fi
+    NODE_ROOT="${NODE_PARENT_DIR}/node"
+
+    NODE_TAR="$TMP_DIR/node.tar.gz"
+    NODE_URL="https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-${TARGET_OS}-${NODE_ARCH}.tar.gz"
+
+    log_info "Fetching Node.js ${NODE_VERSION} (${TARGET_OS}-${NODE_ARCH}) from ${NODE_URL}..."
+    if ! curl -fsSL "$NODE_URL" -o "$NODE_TAR"; then
+        log_error "Failed to download Node.js from ${NODE_URL}"
+        return 1
+    fi
+
+    log_info "Unpacking Node.js into ${NODE_ROOT}..."
+    rm -rf "$NODE_ROOT"
+    mkdir -p "$NODE_ROOT"
+    tar -xzf "$NODE_TAR" -C "$NODE_ROOT" --strip-components=1
+
+    export PATH="${NODE_ROOT}/bin:$PATH"
+
+    if [ -d "$INSTALL_DIR" ]; then
+        ln -sf "${NODE_ROOT}/bin/node" "$INSTALL_DIR/node" 2>/dev/null || true
+        ln -sf "${NODE_ROOT}/bin/npm" "$INSTALL_DIR/npm" 2>/dev/null || true
+        ln -sf "${NODE_ROOT}/bin/npx" "$INSTALL_DIR/npx" 2>/dev/null || true
+    fi
+
+    NODE_INSTALLED_BY_SCRIPT=true
+    log_success "Node.js installed successfully: $(${NODE_ROOT}/bin/node -v)"
+    return 0
+}
+
+# Helper: Ensure Node.js 18+ is available
+ensure_node() {
+    if command -v node >/dev/null 2>&1; then
+        NODE_MAJOR=$(node -v 2>/dev/null | sed 's/^v//' | cut -d. -f1 || echo "0")
+        if [ "${NODE_MAJOR:-0}" -ge 18 ]; then
+            log_success "Node.js is available: $(node -v)"
+            return 0
+        fi
+        log_warn "Node.js $(node -v) is older than required v18+. Installing Node.js LTS..."
+    else
+        log_info "Node.js not found. Initiating automatic Node.js LTS installation..."
+    fi
+    install_node
+}
+
 # Optional explicit Go installation
 if [ "$INSTALL_GO_REQUESTED" = "1" ]; then
     if ! command -v go >/dev/null 2>&1; then
@@ -189,6 +260,11 @@ fi
 # 4. Download Release Binary or Build from Source
 INSTALLED=false
 
+# Ensure Node.js 18+ is available for the React/Ink TUI
+if ! ensure_node; then
+    log_warn "Could not auto-install Node.js. Install Node.js 18+ manually from https://nodejs.org/"
+fi
+
 # First attempt: Try to fetch pre-built release binary from GitHub (unless FORCE_BUILD=1)
 if [ "$FORCE_BUILD" != "1" ]; then
     RELEASE_URL="https://github.com/${REPO}/releases/latest/download/${APP_NAME}-${TARGET_OS}-${TARGET_ARCH}.tar.gz"
@@ -199,17 +275,35 @@ if [ "$FORCE_BUILD" != "1" ]; then
     if [ "$HTTP_STATUS" = "200" ] && [ -s "$TMP_DIR/gmove.tar.gz" ]; then
         log_info "Downloading and extracting release binary..."
         tar -xzf "$TMP_DIR/gmove.tar.gz" -C "$TMP_DIR"
-        # Binary can be in root or inside extracted folder
-        BIN_PATH=""
+        # Binary and Ink TUI can be in root or inside extracted folder
+        EXTRACT_ROOT=""
         if [ -f "$TMP_DIR/gmove" ]; then
-            BIN_PATH="$TMP_DIR/gmove"
+            EXTRACT_ROOT="$TMP_DIR"
         elif [ -f "$TMP_DIR/gmove-${TARGET_OS}-${TARGET_ARCH}/gmove" ]; then
-            BIN_PATH="$TMP_DIR/gmove-${TARGET_OS}-${TARGET_ARCH}/gmove"
+            EXTRACT_ROOT="$TMP_DIR/gmove-${TARGET_OS}-${TARGET_ARCH}"
         fi
 
-        if [ -n "$BIN_PATH" ] && [ -f "$BIN_PATH" ]; then
-            mv "$BIN_PATH" "$INSTALL_DIR/gmove"
+        if [ -n "$EXTRACT_ROOT" ] && [ -f "$EXTRACT_ROOT/gmove" ]; then
+            mv "$EXTRACT_ROOT/gmove" "$INSTALL_DIR/gmove"
             chmod +x "$INSTALL_DIR/gmove"
+            if [ -d "$EXTRACT_ROOT/tui/dist" ]; then
+                rm -rf "$SHARE_DIR/tui"
+                mkdir -p "$SHARE_DIR/tui"
+                cp -r "$EXTRACT_ROOT/tui/dist" "$EXTRACT_ROOT/tui/package.json" "$SHARE_DIR/tui/"
+                if [ -f "$EXTRACT_ROOT/tui/package-lock.json" ]; then
+                    cp "$EXTRACT_ROOT/tui/package-lock.json" "$SHARE_DIR/tui/"
+                fi
+                if [ -d "$EXTRACT_ROOT/tui/node_modules" ]; then
+                    cp -r "$EXTRACT_ROOT/tui/node_modules" "$SHARE_DIR/tui/"
+                elif command -v npm >/dev/null 2>&1; then
+                    log_info "Installing React/Ink TUI dependencies..."
+                    (
+                        cd "$SHARE_DIR/tui"
+                        npm install --omit=dev --no-audit --no-fund
+                    )
+                fi
+                log_success "Installed bundled Ink TUI to ${SHARE_DIR}/tui"
+            fi
             INSTALLED=true
             log_success "Downloaded and installed release binary."
         fi
@@ -230,8 +324,10 @@ if [ "$INSTALLED" = false ] || [ "$FORCE_BUILD" = "1" ]; then
     GO_VER=$(go version | awk '{print $3}')
     log_info "Using Go ($GO_VER). Building latest GMOVE from source..."
     
+    SRC_DIR=""
     if [ -f "./cmd/gmove/main.go" ]; then
         log_info "Detected local repository clone. Compiling from current directory..."
+        SRC_DIR="."
         CGO_ENABLED=0 go build -ldflags="-s -w" -o "$TMP_DIR/gmove" ./cmd/gmove
     else
         log_info "Fetching latest source code from GitHub..."
@@ -239,10 +335,27 @@ if [ "$INSTALLED" = false ] || [ "$FORCE_BUILD" = "1" ]; then
         curl -fsSL "https://github.com/${REPO}/archive/refs/heads/main.tar.gz" -o "$SRC_TAR"
         mkdir -p "$TMP_DIR/src"
         tar -xzf "$SRC_TAR" -C "$TMP_DIR/src" --strip-components=1
+        SRC_DIR="$TMP_DIR/src"
         (
-            cd "$TMP_DIR/src"
+            cd "$SRC_DIR"
             CGO_ENABLED=0 go build -ldflags="-s -w" -o "$TMP_DIR/gmove" ./cmd/gmove
         )
+    fi
+
+    if [ -d "$SRC_DIR/tui" ] && command -v npm >/dev/null 2>&1; then
+        log_info "Building React/Ink TUI..."
+        (
+            cd "$SRC_DIR/tui"
+            npm ci --no-audit --no-fund
+            npm run build
+            npm prune --omit=dev
+        )
+        rm -rf "$SHARE_DIR/tui"
+        mkdir -p "$SHARE_DIR/tui"
+        cp -r "$SRC_DIR/tui/dist" "$SRC_DIR/tui/node_modules" "$SRC_DIR/tui/package.json" "$SHARE_DIR/tui/"
+        log_success "Built and installed Ink TUI to ${SHARE_DIR}/tui"
+    elif [ -d "$SRC_DIR/tui" ]; then
+        log_warn "npm not found — skipping Ink TUI build. Install Node.js 18+ to launch the interactive TUI."
     fi
     
     mv "$TMP_DIR/gmove" "$INSTALL_DIR/gmove"
@@ -300,6 +413,9 @@ if [ -x "$INSTALL_DIR/gmove" ]; then
     printf "${GREEN}${BOLD}============================================================${RESET}\n\n"
     if [ "${GO_INSTALLED_BY_SCRIPT:-false}" = true ]; then
         printf "  ${CYAN}✓${RESET} Go compiler installed at: ${BOLD}%s${RESET}\n" "${GO_ROOT}/bin/go"
+    fi
+    if [ "${NODE_INSTALLED_BY_SCRIPT:-false}" = true ]; then
+        printf "  ${CYAN}✓${RESET} Node.js LTS installed at: ${BOLD}%s${RESET}\n" "${NODE_ROOT}/bin/node"
     fi
     printf "Quickstart commands:\n"
     printf "  1. Test remote connection:    ${CYAN}gmove config check${RESET}\n"

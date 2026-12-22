@@ -144,6 +144,7 @@ export function TransferView({ state, width, height }: TransferViewProps) {
       <KeyHints
         hints={[
           { key: 'd', label: 'detach to background' },
+          { key: 'Esc', label: 'back to library' },
           { key: 'q', label: 'cancel & quit' },
         ]}
       />

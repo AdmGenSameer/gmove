@@ -145,6 +145,7 @@ export function useBridge(cfg, onEvent) {
                     remote: 'gdrive:Media/Movies',
                     active_library: 'default',
                     libraries: [...demoLibsRef.current],
+                    active_operation: null,
                 });
             }, 20);
             return () => {
@@ -328,6 +329,51 @@ export function useBridge(cfg, onEvent) {
                         disk: DEMO_DISK,
                     });
                 }, 220);
+                return;
+            }
+            if (cmd === 'check_remote') {
+                const rels = payload.relative_paths || [];
+                const libItems = currentDemoItems().filter((it) => rels.includes(it.relative_path));
+                const results = libItems.map((it) => {
+                    if (it.name.includes('Oppenheimer')) {
+                        return {
+                            relative_path: it.relative_path,
+                            status: 'DUPLICATE_OTHER_PATH',
+                            matched_path: 'Oppenheimer (2023)/Oppenheimer (2023) - 4K HDR.mkv',
+                            remote_size: it.size_bytes,
+                            local_size: it.size_bytes,
+                            message: 'Identical file size already exists on remote at another path',
+                        };
+                    }
+                    if (it.name.includes('Arrival')) {
+                        return {
+                            relative_path: it.relative_path,
+                            status: 'EXACT_MATCH',
+                            matched_path: it.relative_path,
+                            remote_size: it.size_bytes,
+                            local_size: it.size_bytes,
+                            message: 'Already on remote at exact path & size (copy will skip, check will verify)',
+                        };
+                    }
+                    if (it.name.includes('Blade.Runner')) {
+                        return {
+                            relative_path: it.relative_path,
+                            status: 'SIZE_CONFLICT',
+                            matched_path: it.relative_path,
+                            remote_size: Math.round(it.size_bytes * 0.65),
+                            local_size: it.size_bytes,
+                            message: 'Same path exists on remote with different size (upload will overwrite)',
+                        };
+                    }
+                    return {
+                        relative_path: it.relative_path,
+                        status: 'NEW',
+                        local_size: it.size_bytes,
+                    };
+                });
+                setTimeout(() => {
+                    onEventRef.current({ type: 'remote_check_result', results });
+                }, 320);
                 return;
             }
             if (cmd === 'prepare') {

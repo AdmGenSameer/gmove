@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, useApp, useInput } from 'ink';
 import type {
+  ActiveOperationInfo,
   BridgeConfig,
   DeleteResult,
   DiskSpace,
   Library,
   LogEntry,
   MediaItem,
+  RemoteCheckResult,
   SortKey,
   TransferState,
   ViewMode,
@@ -82,6 +84,15 @@ export function App({ config }: AppProps) {
   const [sortDesc, setSortDesc] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
+  // Active background / interrupted operation state
+  const [activeOperation, setActiveOperation] = useState<ActiveOperationInfo | null>(null);
+  const [watchingBgOp, setWatchingBgOp] = useState(false);
+
+  // Plan remote duplicate check state
+  const [isCheckingRemote, setIsCheckingRemote] = useState(false);
+  const [remoteCheckError, setRemoteCheckError] = useState<string | null>(null);
+  const [remoteChecks, setRemoteChecks] = useState<Record<string, RemoteCheckResult>>({});
+
   // Transfer state
   const [transfer, setTransfer] = useState<TransferState>(EMPTY_TRANSFER);
   const logSeqRef = useRef(1);
@@ -113,10 +124,36 @@ export function App({ config }: AppProps) {
           setRemote(ev.remote);
           if (ev.active_library) setActiveLibrary(ev.active_library);
           if (ev.libraries) setLibraries(ev.libraries);
+          setActiveOperation(ev.active_operation ?? null);
           setIsLoading(true);
           setScanError(null);
           sendRef.current({ type: 'scan' });
           break;
+
+        case 'active_op_status': {
+          const info = ev.active_operation ?? null;
+          setActiveOperation(info);
+          if (info) {
+            setTransfer((prev) => ({
+              ...prev,
+              activeOp: info.op,
+              currentFile: info.current_file || (info.alive ? 'Running in background…' : prev.currentFile),
+              overallTotal: info.op.total_bytes || prev.overallTotal,
+              completedCount: info.verified_count,
+              failedCount: info.failed_count,
+              pendingCount: info.pending_count,
+              transferringCount: info.alive ? 1 : 0,
+              statusText: info.alive
+                ? `Background PID ${info.op.pid ?? '?'} · press Esc to browse or x to stop`
+                : 'Interrupted — press Enter or r to resume',
+              logs:
+                info.recent_logs && info.recent_logs.length > 0
+                  ? info.recent_logs.map((line) => appendLog(line))
+                  : prev.logs,
+            }));
+          }
+          break;
+        }
 
         case 'libraries_list':
           if (ev.libraries) setLibraries(ev.libraries);
@@ -180,6 +217,20 @@ export function App({ config }: AppProps) {
             setItems(ev.items ?? []);
             setDisk(ev.disk ?? null);
             setCursor(0);
+          }
+          break;
+
+        case 'remote_check_result':
+          setIsCheckingRemote(false);
+          if (ev.error) {
+            setRemoteCheckError(ev.error);
+          } else {
+            setRemoteCheckError(null);
+            const map: Record<string, RemoteCheckResult> = {};
+            for (const r of ev.results ?? []) {
+              map[r.relative_path] = r;
+            }
+            setRemoteChecks(map);
           }
           break;
 
@@ -445,6 +496,32 @@ export function App({ config }: AppProps) {
         }
         return;
       }
+      if (input === 'v' && activeOperation) {
+        setWatchingBgOp(activeOperation.alive);
+        setTransfer({
+          ...EMPTY_TRANSFER,
+          activeOp: activeOperation.op,
+          currentFile: activeOperation.current_file || (activeOperation.alive ? 'Connecting to background worker…' : 'Resuming operation…'),
+          overallTotal: activeOperation.op.total_bytes,
+          completedCount: activeOperation.verified_count,
+          failedCount: activeOperation.failed_count,
+          pendingCount: activeOperation.pending_count,
+          transferringCount: activeOperation.alive ? 1 : 0,
+          logs: (activeOperation.recent_logs ?? []).map((line) => appendLog(line)),
+        });
+        setMode('transferring');
+        if (activeOperation.alive) {
+          send({ type: 'watch_op', op_id: activeOperation.op.id });
+        } else {
+          send({ type: 'start', op_id: activeOperation.op.id });
+        }
+        return;
+      }
+      if (input === 'x' && activeOperation?.alive) {
+        send({ type: 'stop_op', op_id: activeOperation.op.id });
+        setStatusMsg(`Stopping background upload Op #${activeOperation.op.id}…`);
+        return;
+      }
       if (input === 'l') {
         setLibStatus(null);
         setLibForm((prev) => ({ ...prev, active: false, error: null }));
@@ -465,7 +542,14 @@ export function App({ config }: AppProps) {
           return;
         }
         setStatusMsg(null);
+        setRemoteChecks({});
+        setRemoteCheckError(null);
+        setIsCheckingRemote(true);
         setMode('plan');
+        send({
+          type: 'check_remote',
+          relative_paths: selectedItems.map((it) => it.relative_path),
+        });
       }
       return;
     }
@@ -568,12 +652,33 @@ export function App({ config }: AppProps) {
     }
 
     if (mode === 'transferring') {
+      if (key.escape) {
+        if (watchingBgOp) {
+          send({ type: 'cancel' }); // stops polling only, keeps daemon alive
+          setWatchingBgOp(false);
+          send({ type: 'check_active_op' });
+          setMode('selection');
+        } else if (transfer.activeOp) {
+          send({ type: 'detach', op_id: transfer.activeOp.id });
+        }
+        return;
+      }
+      if (input === 'x' && watchingBgOp && transfer.activeOp) {
+        send({ type: 'stop_op', op_id: transfer.activeOp.id });
+        setWatchingBgOp(false);
+        setMode('selection');
+        return;
+      }
       if (input === 'q') {
+        if (watchingBgOp) {
+          exit();
+          return;
+        }
         send({ type: 'cancel' });
         exit();
         return;
       }
-      if (input === 'd' && transfer.activeOp) {
+      if (input === 'd' && transfer.activeOp && !watchingBgOp) {
         send({ type: 'detach', op_id: transfer.activeOp.id });
       }
       return;
@@ -636,6 +741,7 @@ export function App({ config }: AppProps) {
           scanError={scanError}
           statusMsg={statusMsg}
           activeLibrary={activeLibrary}
+          activeOperation={activeOperation}
           width={width}
           height={height}
         />
@@ -667,6 +773,9 @@ export function App({ config }: AppProps) {
           selectedItems={selectedItems}
           source={source}
           remote={remote}
+          isCheckingRemote={isCheckingRemote}
+          remoteCheckError={remoteCheckError}
+          remoteChecks={remoteChecks}
           width={width}
         />
       )}

@@ -11,11 +11,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/AdmGenSameer/gmove/internal/config"
 	"github.com/AdmGenSameer/gmove/internal/constants"
 	"github.com/AdmGenSameer/gmove/internal/daemon"
 	"github.com/AdmGenSameer/gmove/internal/database"
+	"github.com/AdmGenSameer/gmove/internal/dedup"
 	"github.com/AdmGenSameer/gmove/internal/deletion"
 	"github.com/AdmGenSameer/gmove/internal/rclone"
 	"github.com/AdmGenSameer/gmove/internal/safety"
@@ -64,6 +66,17 @@ type DiskSpaceDTO struct {
 type FailedDeletionDTO struct {
 	RelativePath string `json:"relative_path"`
 	Reason       string `json:"reason"`
+}
+
+type ActiveOpDTO struct {
+	Op             *database.Operation `json:"op"`
+	Alive          bool                `json:"alive"`
+	VerifiedCount  int                 `json:"verified_count"`
+	FailedCount    int                 `json:"failed_count"`
+	PendingCount   int                 `json:"pending_count"`
+	TotalItems     int                 `json:"total_items"`
+	CurrentFile    string              `json:"current_file,omitempty"`
+	RecentLogs     []string            `json:"recent_logs,omitempty"`
 }
 
 type Server struct {
@@ -126,12 +139,13 @@ func (s *Server) emit(payload map[string]any) {
 
 func (s *Server) Run() error {
 	s.emit(map[string]any{
-		"type":           "ready",
-		"version":        constants.Version,
-		"source":         s.cfg.Source,
-		"remote":         s.cfg.RemoteDestination(),
-		"active_library": s.activeLibrary,
-		"libraries":      s.snapshotLibraries(),
+		"type":             "ready",
+		"version":          constants.Version,
+		"source":           s.cfg.Source,
+		"remote":           s.cfg.RemoteDestination(),
+		"active_library":   s.activeLibrary,
+		"libraries":        s.snapshotLibraries(),
+		"active_operation": s.snapshotActiveOperation(),
 	})
 
 	sc := bufio.NewScanner(s.in)
@@ -156,6 +170,8 @@ func (s *Server) Run() error {
 			go s.handleScan()
 		case "prepare":
 			go s.handlePrepare(req.RelativePaths)
+		case "check_remote":
+			go s.handleCheckRemote(req.RelativePaths)
 		case "start":
 			go s.handleStart(req.OpID)
 		case "cancel":
@@ -172,6 +188,15 @@ func (s *Server) Run() error {
 			s.handleDeleteLibrary(req.Name)
 		case "switch_library":
 			s.handleSwitchLibrary(req.Name)
+		case "check_active_op":
+			s.emit(map[string]any{
+				"type":             "active_op_status",
+				"active_operation": s.snapshotActiveOperation(),
+			})
+		case "watch_op":
+			go s.handleWatchOp(req.OpID)
+		case "stop_op":
+			go s.handleStopOp(req.OpID)
 		case "quit":
 			s.handleCancel()
 			return nil
@@ -230,6 +255,42 @@ func (s *Server) handleScan() {
 		"type":  "scan_result",
 		"items": dtos,
 		"disk":  diskDTO,
+	})
+}
+
+func (s *Server) handleCheckRemote(relativePaths []string) {
+	s.stateMu.Lock()
+	selected := make([]*scanner.MediaItem, 0, len(relativePaths))
+	for _, rel := range relativePaths {
+		if it, ok := s.lastItems[rel]; ok {
+			selected = append(selected, it)
+		}
+	}
+	remoteDest := s.cfg.RemoteDestination()
+	client := s.rcloneClient
+	s.stateMu.Unlock()
+
+	if len(selected) == 0 {
+		s.emit(map[string]any{
+			"type":    "remote_check_result",
+			"results": []dedup.CheckResult{},
+		})
+		return
+	}
+
+	checker := dedup.NewChecker(client)
+	results, err := checker.Analyze(context.Background(), remoteDest, selected)
+	if err != nil {
+		s.emit(map[string]any{
+			"type":  "remote_check_result",
+			"error": err.Error(),
+		})
+		return
+	}
+
+	s.emit(map[string]any{
+		"type":    "remote_check_result",
+		"results": results,
 	})
 }
 
@@ -571,4 +632,134 @@ func (s *Server) handleSwitchLibrary(name string) {
 	})
 
 	go s.handleScan()
+}
+
+func (s *Server) snapshotActiveOperation() *ActiveOpDTO {
+	op, err := s.repo.GetRunningOperation()
+	if err != nil || op == nil {
+		op, err = s.repo.GetIncompleteOperation()
+		if err != nil || op == nil {
+			return nil
+		}
+	}
+
+	alive := op.PID > 0 && daemon.IsProcessAlive(op.PID)
+	items, _ := s.repo.GetTransferItems(op.ID)
+	dto := &ActiveOpDTO{
+		Op:         op,
+		Alive:      alive,
+		TotalItems: len(items),
+	}
+	for _, it := range items {
+		switch it.Status {
+		case constants.StatusVerified, constants.StatusDeleted:
+			dto.VerifiedCount++
+		case constants.StatusFailed:
+			dto.FailedCount++
+		case constants.StatusTransferring, constants.StatusVerifying:
+			dto.CurrentFile = it.Name
+		default:
+			dto.PendingCount++
+		}
+	}
+
+	events, err := s.repo.QueryEvents(database.EventFilter{
+		OperationID: &op.ID,
+		Limit:       25,
+	})
+	if err == nil && len(events) > 0 {
+		// Reverse to chronological order
+		logs := make([]string, 0, len(events))
+		for i := len(events) - 1; i >= 0; i-- {
+			ev := events[i]
+			line := fmt.Sprintf("[%s] %s", strings.ToUpper(ev.Level), ev.Message)
+			if ev.Details != "" {
+				line = line + " — " + ev.Details
+			}
+			logs = append(logs, line)
+		}
+		dto.RecentLogs = logs
+	}
+	return dto
+}
+
+func (s *Server) handleWatchOp(opID int64) {
+	if opID <= 0 {
+		return
+	}
+	// Cancel any existing watch loop
+	s.handleCancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stateMu.Lock()
+	s.cancelFunc = cancel
+	s.stateMu.Unlock()
+
+	ticker := time.NewTicker(1200 * time.Millisecond)
+	defer ticker.Stop()
+
+	sendSnapshot := func() bool {
+		snap := s.snapshotActiveOperation()
+		if snap == nil || snap.Op == nil || snap.Op.ID != opID {
+			op, err := s.repo.GetOperation(opID)
+			if err != nil || op == nil {
+				return false
+			}
+			verified, _ := s.repo.GetVerifiedItems(opID)
+			s.emit(map[string]any{
+				"type":           "batch_done",
+				"op_id":          opID,
+				"verified_items": verified,
+			})
+			return false
+		}
+		s.emit(map[string]any{
+			"type":             "active_op_status",
+			"active_operation": snap,
+		})
+		if !snap.Alive && (snap.Op.Status == constants.StatusCompleted || snap.Op.Status == constants.StatusCompletedWithErrors) {
+			verified, _ := s.repo.GetVerifiedItems(opID)
+			s.emit(map[string]any{
+				"type":           "batch_done",
+				"op_id":          opID,
+				"verified_items": verified,
+			})
+			return false
+		}
+		return true
+	}
+
+	if !sendSnapshot() {
+		return
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !sendSnapshot() {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) handleStopOp(opID int64) {
+	s.handleCancel()
+	if opID <= 0 {
+		return
+	}
+	op, err := s.repo.GetOperation(opID)
+	if err != nil || op == nil {
+		return
+	}
+	if op.PID > 0 && daemon.IsProcessAlive(op.PID) {
+		_ = daemon.StopWorker(op.PID)
+	}
+	_ = s.repo.UpdateOperationStatus(opID, constants.StatusInterrupted, nil)
+	_ = s.repo.UpdateOperationPID(opID, 0)
+	s.emit(map[string]any{
+		"type":             "active_op_status",
+		"active_operation": s.snapshotActiveOperation(),
+	})
 }

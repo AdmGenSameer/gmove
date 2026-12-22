@@ -4,7 +4,7 @@ import Spinner from 'ink-spinner';
 import TextInput from 'ink-text-input';
 import { theme } from '../theme.js';
 import { formatBytes, padLeft, padRight } from '../utils/format.js';
-import type { DiskSpace, MediaItem, SortKey } from '../types.js';
+import type { ActiveOperationInfo, DiskSpace, MediaItem, SortKey } from '../types.js';
 import { StorageBar } from '../components/StorageBar.js';
 import { KeyHints } from '../components/KeyHints.js';
 
@@ -24,6 +24,7 @@ interface SelectionViewProps {
   scanError: string | null;
   statusMsg: string | null;
   activeLibrary: string;
+  activeOperation: ActiveOperationInfo | null;
   width: number;
   height: number;
 }
@@ -44,6 +45,7 @@ export function SelectionView({
   scanError,
   statusMsg,
   activeLibrary,
+  activeOperation,
   width,
   height,
 }: SelectionViewProps) {
@@ -74,6 +76,41 @@ export function SelectionView({
         selectedBytes={selectedBytes}
         width={width}
       />
+
+      {activeOperation && (
+        <Box
+          width={width}
+          borderStyle="round"
+          borderColor={activeOperation.alive ? theme.emerald : theme.amber}
+          paddingX={1}
+          marginBottom={1}
+          justifyContent="space-between"
+        >
+          <Text color={activeOperation.alive ? theme.emerald : theme.amber} bold wrap="truncate-end">
+            {activeOperation.alive ? '● BACKGROUND UPLOAD RUNNING' : '! INTERRUPTED UPLOAD FOUND'}
+            {'  '}
+            <Text color={theme.ink}>
+              Op #{activeOperation.op.id} · {activeOperation.verified_count}/{activeOperation.total_items} verified
+            </Text>
+          </Text>
+          <Box gap={2}>
+            <Text backgroundColor={theme.surfacePill} color={theme.gold} bold>
+              {' '}v{' '}
+            </Text>
+            <Text color={theme.muted}>
+              {activeOperation.alive ? 'view live' : 'resume'}
+            </Text>
+            {activeOperation.alive && (
+              <>
+                <Text backgroundColor={theme.surfacePill} color={theme.coral} bold>
+                  {' '}x{' '}
+                </Text>
+                <Text color={theme.muted}>stop</Text>
+              </>
+            )}
+          </Box>
+        </Box>
+      )}
 
       <Box
         flexDirection="column"
@@ -260,6 +297,7 @@ export function SelectionView({
                 { key: '/', label: 'search' },
                 { key: 's', label: 'sort' },
                 { key: 'l', label: 'libraries' },
+                ...(activeOperation ? [{ key: 'v', label: activeOperation.alive ? 'view bg' : 'resume' }] : []),
                 { key: 'r', label: 'rescan' },
                 { key: 'Enter', label: 'plan' },
                 { key: 'q', label: 'quit' },
