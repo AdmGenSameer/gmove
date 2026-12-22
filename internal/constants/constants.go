@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	Version = "1.0.6"
+	Version = "1.0.7"
 )
 
 // Item and Operation Statuses
