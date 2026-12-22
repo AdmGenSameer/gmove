@@ -1,16 +1,156 @@
-name: Release
+name: Auto Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build-and-release:
-    name: Build and Release
+  prepare:
+    name: Test, Version & Changelog
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip release]') && !contains(github.event.head_commit.message, '[skip ci]')"
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      prev_tag: ${{ steps.version.outputs.prev_tag }}
+      should_release: ${{ steps.version.outputs.should_release }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: tui/package-lock.json
+
+      - name: Run Go tests
+        run: go test ./tests/... -count=1
+
+      - name: Build Ink TUI (verify TypeScript)
+        working-directory: tui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Calculate next version and generate What's New
+        id: version
+        run: |
+          set -euo pipefail
+
+          PREV_TAG="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          if [ -z "$PREV_TAG" ]; then
+            PREV_TAG=""
+            RANGE="HEAD"
+            MAJOR=1; MINOR=0; PATCH=0
+            COMMITS="$(git log --pretty=format:'%s (%h)' --no-merges)"
+          else
+            RANGE="${PREV_TAG}..HEAD"
+            RAW="${PREV_TAG#v}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$RAW"
+            COMMITS="$(git log "$RANGE" --pretty=format:'%s (%h)' --no-merges)"
+          fi
+
+          if [ -z "$COMMITS" ]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "No new commits since ${PREV_TAG}."
+            exit 0
+          fi
+
+          # Determine semantic bump from commit messages
+          BUMP="patch"
+          if echo "$COMMITS" | grep -qiE '(BREAKING CHANGE|^[a-z]+(\([^)]+\))?!:)'; then
+            BUMP="major"
+          elif echo "$COMMITS" | grep -qiE '^feat(\([^)]+\))?:'; then
+            BUMP="minor"
+          fi
+
+          if [ -n "$PREV_TAG" ]; then
+            case "$BUMP" in
+              major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+              minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+              patch) PATCH=$((PATCH + 1)) ;;
+            esac
+          fi
+
+          VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          TAG="v${VERSION}"
+
+          # Build grouped "What's New" markdown changelog
+          FEATURES="$(echo "$COMMITS" | grep -iE '^feat(\([^)]+\))?:' | sed 's/^/- /' || true)"
+          FIXES="$(echo "$COMMITS" | grep -iE '^fix(\([^)]+\))?:' | sed 's/^/- /' || true)"
+          OTHER="$(echo "$COMMITS" | grep -viE '^(feat|fix)(\([^)]+\))?:' | sed 's/^/- /' || true)"
+
+          {
+            echo "## What's New in ${TAG}"
+            echo ""
+            if [ -n "$FEATURES" ]; then
+              echo "### ✨ Features"
+              echo "$FEATURES"
+              echo ""
+            fi
+            if [ -n "$FIXES" ]; then
+              echo "### 🐛 Bug Fixes"
+              echo "$FIXES"
+              echo ""
+            fi
+            if [ -n "$OTHER" ]; then
+              echo "### 🔧 Other Changes"
+              echo "$OTHER"
+              echo ""
+            fi
+            if [ -n "$PREV_TAG" ]; then
+              echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+            fi
+          } > release-notes.md
+
+          cat release-notes.md
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+
+      - name: Create and push git tag
+        if: steps.version.outputs.should_release == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          TAG="${{ steps.version.outputs.tag }}"
+          git tag -a "$TAG" -F release-notes.md
+          git push origin "$TAG"
+
+      - name: Upload release notes artifact
+        if: steps.version.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -25,31 +165,73 @@ jobs:
             goarch: arm64
 
     steps:
-      - name: Checkout Code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
-          check-latest: true
+          go-version-file: go.mod
 
-      - name: Build Binary
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: tui/package-lock.json
+
+      - name: Build Ink TUI bundle
+        working-directory: tui
+        run: |
+          npm ci
+          npm run build
+          npm prune --omit=dev
+
+      - name: Build Go binary and package release archive
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          VERSION="${GITHUB_REF_NAME}"
+          VERSION="${{ needs.prepare.outputs.version }}"
           BUILD_DIR="build/gmove-${{ matrix.goos }}-${{ matrix.goarch }}"
-          mkdir -p "${BUILD_DIR}"
-          go build -ldflags="-s -w -X 'github.com/AdmGenSameer/gmove/internal/constants.Version=${VERSION#v}'" -o "${BUILD_DIR}/gmove" ./cmd/gmove
+          mkdir -p "${BUILD_DIR}/tui"
+          go build -ldflags="-s -w -X 'github.com/AdmGenSameer/gmove/internal/constants.Version=${VERSION}'" \
+            -o "${BUILD_DIR}/gmove" ./cmd/gmove
+          cp -r tui/dist tui/node_modules tui/package.json "${BUILD_DIR}/tui/"
           cp README.md LICENSE config.example.toml "${BUILD_DIR}/"
           tar -czf "gmove-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" -C "build" "gmove-${{ matrix.goos }}-${{ matrix.goarch }}"
 
-      - name: Upload Release Asset
+      - name: Upload build archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: gmove-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+
+      - name: Download build archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          merge-multiple: true
+
+      - name: Create GitHub Release with What's New & assets
         uses: softprops/action-gh-release@v2
         with:
-          files: gmove-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: GMOVE ${{ needs.prepare.outputs.tag }}
+          body_path: release-notes.md
+          files: gmove-*.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
