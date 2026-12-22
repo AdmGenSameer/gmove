@@ -131,12 +131,19 @@ jobs:
           echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
           echo "should_release=true" >> "$GITHUB_OUTPUT"
 
-      - name: Create and push git tag
+      - name: Bump version constant, commit, and push git tag
         if: steps.version.outputs.should_release == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          VERSION="${{ steps.version.outputs.version }}"
           TAG="${{ steps.version.outputs.tag }}"
+          sed -i "s/Version = \".*\"/Version = \"${VERSION}\"/" internal/constants/constants.go
+          if ! git diff --quiet internal/constants/constants.go; then
+            git add internal/constants/constants.go
+            git commit -m "chore(release): bump version to ${TAG} [skip release]"
+            git push origin HEAD:main
+          fi
           git tag -a "$TAG" -F release-notes.md
           git push origin "$TAG"
 
