@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/AdmGenSameer/gmove/internal/constants"
 	"github.com/pelletier/go-toml/v2"
+	"github.com/AdmGenSameer/gmove/internal/constants"
 )
 
 // Profile represents a named migration preset (e.g. "movies", "shows").
@@ -19,20 +19,20 @@ type Profile struct {
 
 // Config represents the application configuration.
 type Config struct {
-	Source                    string             `toml:"source"`
-	Remote                    string             `toml:"remote"`
-	RemotePath                string             `toml:"remote_path"`
-	Database                  string             `toml:"database"`
-	LogFile                   string             `toml:"log_file"`
-	MinimumFreeSpaceWarningGB int                `toml:"minimum_free_space_warning_gb"`
-	Transfers                 int                `toml:"transfers"`
-	Checkers                  int                `toml:"checkers"`
-	Retries                   int                `toml:"retries"`
-	LowLevelRetries           int                `toml:"low_level_retries"`
-	DriveChunkSize            string             `toml:"drive_chunk_size"`
-	DeleteAfterVerify         bool               `toml:"delete_after_verify"`
-	IgnoreDirs                []string           `toml:"ignore_dirs"`
-	Profiles                  map[string]Profile `toml:"profiles"`
+	Source                     string             `toml:"source"`
+	Remote                     string             `toml:"remote"`
+	RemotePath                 string             `toml:"remote_path"`
+	Database                   string             `toml:"database"`
+	LogFile                    string             `toml:"log_file"`
+	MinimumFreeSpaceWarningGB  int                `toml:"minimum_free_space_warning_gb"`
+	Transfers                  int                `toml:"transfers"`
+	Checkers                   int                `toml:"checkers"`
+	Retries                    int                `toml:"retries"`
+	LowLevelRetries            int                `toml:"low_level_retries"`
+	DriveChunkSize             string             `toml:"drive_chunk_size"`
+	DeleteAfterVerify          bool               `toml:"delete_after_verify"`
+	IgnoreDirs                 []string           `toml:"ignore_dirs"`
+	Profiles                   map[string]Profile `toml:"profiles"`
 }
 
 // DefaultConfig returns a configuration with sensible defaults.

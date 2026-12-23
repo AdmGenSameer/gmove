@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AdmGenSameer/gmove/internal/constants"
 	"github.com/charmbracelet/huh"
+	"github.com/AdmGenSameer/gmove/internal/constants"
 )
 
 func detectRcloneRemotes() []string {

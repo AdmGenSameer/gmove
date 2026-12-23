@@ -14,12 +14,12 @@ import (
 )
 
 var (
-	ErrUnsafeSourceDir    = errors.New("source directory is unsafe (e.g. root or home dir)")
-	ErrPathOutsideSource  = errors.New("target path is outside configured source directory")
-	ErrFileModifiedOnDisk = errors.New("local file was modified on disk after discovery")
-	ErrInvalidDeleteToken = errors.New("invalid confirmation token (must be exact uppercase 'DELETE')")
-	ErrSymlinkEscape      = errors.New("symlink escapes source directory")
-	ErrFileNotFound       = errors.New("target file does not exist on disk")
+	ErrUnsafeSourceDir      = errors.New("source directory is unsafe (e.g. root or home dir)")
+	ErrPathOutsideSource    = errors.New("target path is outside configured source directory")
+	ErrFileModifiedOnDisk   = errors.New("local file was modified on disk after discovery")
+	ErrInvalidDeleteToken   = errors.New("invalid confirmation token (must be exact uppercase 'DELETE')")
+	ErrSymlinkEscape        = errors.New("symlink escapes source directory")
+	ErrFileNotFound         = errors.New("target file does not exist on disk")
 )
 
 // Validator enforces filesystem safety and identity verification.
