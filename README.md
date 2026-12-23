@@ -40,26 +40,23 @@ GMOVE fixes that with a strict **4-stage safety pipeline**:
 
 ## Tech Stack
 
-- **Interactive TUI (default):** React 18 + [Ink](https://github.com/vadimdemedes/ink) (TypeScript, Node.js 18+)
+- **Interactive TUI (default):** [Bubble Tea](https://github.com/charmbracelet/bubbletea) + [Lip Gloss](https://github.com/charmbracelet/lipgloss) (flicker-free single Go binary, Obsidian & Champagne theme)
+- **Setup Wizard:** [Huh](https://github.com/charmbracelet/huh) with automatic `rclone listremotes` detection
 - **Core Backend & CLI:** Go 1.27+
-- **Cloud Transfer & Verification:** [rclone](https://rclone.org/) subprocess wrapper with JSON stats streaming
+- **Cloud Transfer & Verification:** [rclone](https://rclone.org/) subprocess wrapper (works with Google Drive, S3, B2, R2, OneDrive, Dropbox, SFTP, WebDAV, etc.)
 - **Local State & Audit Logs:** SQLite (`modernc.org/sqlite`, pure Go — no CGO required)
-- **IPC Bridge:** Newline-delimited JSON (NDJSON) over `stdin`/`stdout`
 - **CI/CD & Releases:** GitHub Actions (auto-versioning, changelog generation, 4-platform builds)
 
 ---
 
 ## Prerequisites
 
-You need three things installed on your computer or server:
-
 | Requirement | Why it's needed |
 | --- | --- |
-| **[rclone](https://rclone.org/downloads/)** | Handles the actual encrypted upload and verification with Google Drive (or any configured rclone remote). |
-| **Node.js 18+** | Runs the interactive React/Ink terminal interface. |
-| **Go 1.27+** *(only if building from source)* | Compiles the `gmove` backend binary. |
+| **[rclone](https://rclone.org/downloads/)** | Handles the actual upload and checksum verification to any cloud remote. |
+| **Go 1.27+** *(only if building from source)* | Compiles the single `gmove` binary. |
 
-> **First time using `rclone`?** Install it and run `rclone config` once to connect your Google Drive account (for example, naming your remote `gdrive`).
+> **First time using `rclone`?** Install it and run `rclone config` once to connect any cloud storage provider. `gmove` will automatically detect your configured remotes during first-time setup.
 
 ---
 

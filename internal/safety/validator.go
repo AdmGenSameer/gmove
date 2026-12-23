@@ -14,12 +14,12 @@ import (
 )
 
 var (
-	ErrUnsafeSourceDir      = errors.New("source directory is unsafe (e.g. root or home dir)")
-	ErrPathOutsideSource    = errors.New("target path is outside configured source directory")
-	ErrFileModifiedOnDisk   = errors.New("local file was modified on disk after discovery")
-	ErrInvalidDeleteToken   = errors.New("invalid confirmation token (must be exact uppercase 'DELETE')")
-	ErrSymlinkEscape        = errors.New("symlink escapes source directory")
-	ErrFileNotFound         = errors.New("target file does not exist on disk")
+	ErrUnsafeSourceDir    = errors.New("source directory is unsafe (e.g. root or home dir)")
+	ErrPathOutsideSource  = errors.New("target path is outside configured source directory")
+	ErrFileModifiedOnDisk = errors.New("local file was modified on disk after discovery")
+	ErrInvalidDeleteToken = errors.New("invalid confirmation token (must be exact uppercase 'DELETE')")
+	ErrSymlinkEscape      = errors.New("symlink escapes source directory")
+	ErrFileNotFound       = errors.New("target file does not exist on disk")
 )
 
 // Validator enforces filesystem safety and identity verification.
@@ -75,10 +75,14 @@ func (v *Validator) ValidatePathSafety(targetPath string) (string, error) {
 	// Verify symlink target if path is or traverses a symlink
 	realTarget, err := filepath.EvalSymlinks(cleanTarget)
 	if err == nil {
-		realRel, err := filepath.Rel(v.sourceDir, realTarget)
-		if err != nil || realRel == "." || strings.HasPrefix(realRel, "..") {
+		realSource := v.sourceDir
+		if rs, rsErr := filepath.EvalSymlinks(v.sourceDir); rsErr == nil {
+			realSource = rs
+		}
+		realRel, err := filepath.Rel(realSource, realTarget)
+		if err != nil || realRel == "." || strings.HasPrefix(realRel, "..") || strings.HasPrefix(realRel, string(filepath.Separator)) {
 			logger.Errorf("safety", "Symlink escape detected: '%s' resolves outside source to '%s'", cleanTarget, realTarget)
-			return "", fmt.Errorf("%w: symlink target '%s' escapes source root '%s'", ErrSymlinkEscape, realTarget, v.sourceDir)
+			return "", fmt.Errorf("%w: symlink target '%s' escapes source root '%s'", ErrSymlinkEscape, realTarget, realSource)
 		}
 	}
 

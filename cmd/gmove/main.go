@@ -6,13 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/AdmGenSameer/gmove/internal/bridge"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/AdmGenSameer/gmove/internal/config"
 	"github.com/AdmGenSameer/gmove/internal/constants"
 	"github.com/AdmGenSameer/gmove/internal/daemon"
@@ -24,6 +22,7 @@ import (
 	"github.com/AdmGenSameer/gmove/internal/safety"
 	"github.com/AdmGenSameer/gmove/internal/scanner"
 	"github.com/AdmGenSameer/gmove/internal/transfer"
+	"github.com/AdmGenSameer/gmove/internal/tui"
 	"github.com/AdmGenSameer/gmove/internal/utils"
 	"github.com/AdmGenSameer/gmove/internal/verification"
 )
@@ -175,9 +174,6 @@ func run(args []string) error {
 			return cmdUninstall(subParams)
 		case "config":
 			return cmdConfig(cfg, resolvedPath, rcloneClient, subParams)
-		case "tui-bridge":
-			srv := bridge.NewServer(cfg, resolvedPath, repo, rcloneClient, deleter)
-			return srv.Run()
 		case "help", "--help", "-h":
 			printUsage()
 			return nil
@@ -201,66 +197,20 @@ func run(args []string) error {
 		return err
 	}
 
-	// Launch React/Ink TUI as the default interactive interface
-	return launchInkTUI(resolvedPath, profileName, sourceOverride, remoteOverride, destOverride)
-}
-
-func launchInkTUI(configPath, profileName, sourceOverride, remoteOverride, destOverride string) error {
-	nodePath, err := exec.LookPath("node")
+	// Launch flicker-free Bubble Tea TUI (Obsidian & Champagne theme)
+	model := tui.NewModel(cfg, repo, rcloneClient, deleter)
+	if resolvedPath != "" {
+		model.SetConfigPath(resolvedPath)
+	}
+	p := tea.NewProgram(model, tea.WithAltScreen())
+	finalModel, err := p.Run()
 	if err != nil {
-		return fmt.Errorf("Node.js (node) is required for the GMOVE Ink TUI. Install Node.js 18+ or run the installer script")
+		return err
 	}
-
-	exePath, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("failed to locate gmove executable: %w", err)
+	if m, ok := finalModel.(*tui.Model); ok && m.DetachedPID() > 0 {
+		printDetachedBanner(m.DetachedOpID(), m.DetachedPID())
 	}
-	if realExe, err := filepath.EvalSymlinks(exePath); err == nil && realExe != "" {
-		exePath = realExe
-	}
-
-	home, _ := os.UserHomeDir()
-	candidates := []string{
-		filepath.Join(filepath.Dir(exePath), "tui", "dist", "index.js"),
-		filepath.Join(home, ".local", "share", "gmove", "tui", "dist", "index.js"),
-		"/usr/local/share/gmove/tui/dist/index.js",
-	}
-
-	var entryPath string
-	for _, c := range candidates {
-		if c != "" {
-			if _, statErr := os.Stat(c); statErr == nil {
-				entryPath = c
-				break
-			}
-		}
-	}
-	if entryPath == "" {
-		return fmt.Errorf("GMOVE Ink TUI entrypoint not found (run 'cd tui && npm install && npm run build' or re-run install.sh)")
-	}
-
-	args := []string{entryPath, "--bin", exePath}
-	if configPath != "" {
-		args = append(args, "--config", configPath)
-	}
-	if profileName != "" {
-		args = append(args, "--profile", profileName)
-	}
-	if sourceOverride != "" {
-		args = append(args, "--source", sourceOverride)
-	}
-	if remoteOverride != "" {
-		args = append(args, "--remote", remoteOverride)
-	}
-	if destOverride != "" {
-		args = append(args, "--destination", destOverride)
-	}
-
-	cmd := exec.Command(nodePath, args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	return nil
 }
 
 func printUsage() {

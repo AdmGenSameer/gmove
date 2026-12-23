@@ -111,7 +111,7 @@ func (c *SubprocessClient) AboutRemote(ctx context.Context, remote string) (*Rem
 
 // ListJSON recursively inspects remote files with size and hash metadata.
 func (c *SubprocessClient) ListJSON(ctx context.Context, remotePath string) ([]*RemoteFileItem, error) {
-	cmd := exec.CommandContext(ctx, c.binaryPath, "lsjson", remotePath, "--recursive", "--files-only", "--hash")
+	cmd := exec.CommandContext(ctx, c.binaryPath, "lsjson", "--recursive", "--files-only", "--hash", "--", remotePath)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, formatCmdError(fmt.Sprintf("failed to list remote path %s", remotePath), err)
@@ -134,8 +134,6 @@ type rcloneLogEntry struct {
 func (c *SubprocessClient) Copy(ctx context.Context, srcPath, dstRemotePath string, opts *TransferOptions, onProgress func(stats *TransferStats)) error {
 	args := []string{
 		"copy",
-		srcPath,
-		dstRemotePath,
 		"--stats", "500ms",
 		"--stats-log-level", "NOTICE",
 		"--use-json-log",
@@ -161,6 +159,7 @@ func (c *SubprocessClient) Copy(ctx context.Context, srcPath, dstRemotePath stri
 			args = append(args, "--dry-run")
 		}
 	}
+	args = append(args, "--", srcPath, dstRemotePath)
 
 	logger.Infof("rclone", "Copy starting: %s -> %s", srcPath, dstRemotePath)
 	cmd := exec.CommandContext(ctx, c.binaryPath, args...)
@@ -257,13 +256,12 @@ func (c *SubprocessClient) Check(ctx context.Context, srcPath, dstRemotePath str
 	logger.Infof("rclone", "Check starting: %s vs %s (oneWay=%v)", srcPath, dstRemotePath, oneWay)
 	args := []string{
 		"check",
-		srcPath,
-		dstRemotePath,
 		"--use-json-log",
 	}
 	if oneWay {
 		args = append(args, "--one-way")
 	}
+	args = append(args, "--", srcPath, dstRemotePath)
 
 	cmd := exec.CommandContext(ctx, c.binaryPath, args...)
 	stderrPipe, err := cmd.StderrPipe()

@@ -16,7 +16,7 @@ type DB struct {
 
 // Open initializes the SQLite database, creates parent directories, sets WAL mode and runs schema migrations.
 func Open(dbPath string) (*DB, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0700); err != nil {
 		return nil, fmt.Errorf("failed to create database directory: %w", err)
 	}
 

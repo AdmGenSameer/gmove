@@ -37,21 +37,8 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: tui/package-lock.json
-
       - name: Run Go tests
         run: go test ./tests/... -count=1
-
-      - name: Build Ink TUI (verify TypeScript)
-        working-directory: tui
-        run: |
-          npm ci
-          npm run build
 
       - name: Calculate next version and generate What's New
         id: version
@@ -77,7 +64,6 @@ jobs:
             exit 0
           fi
 
-          # Determine semantic bump from commit messages
           BUMP="patch"
           if echo "$COMMITS" | grep -qiE '(BREAKING CHANGE|^[a-z]+(\([^)]+\))?!:)'; then
             BUMP="major"
@@ -96,7 +82,6 @@ jobs:
           VERSION="${MAJOR}.${MINOR}.${PATCH}"
           TAG="v${VERSION}"
 
-          # Build grouped "What's New" markdown changelog
           FEATURES="$(echo "$COMMITS" | grep -iE '^feat(\([^)]+\))?:' | sed 's/^/- /' || true)"
           FIXES="$(echo "$COMMITS" | grep -iE '^fix(\([^)]+\))?:' | sed 's/^/- /' || true)"
           OTHER="$(echo "$COMMITS" | grep -viE '^(feat|fix)(\([^)]+\))?:' | sed 's/^/- /' || true)"
@@ -180,20 +165,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: tui/package-lock.json
-
-      - name: Build Ink TUI bundle
-        working-directory: tui
-        run: |
-          npm ci
-          npm run build
-          npm prune --omit=dev
-
       - name: Build Go binary and package release archive
         env:
           GOOS: ${{ matrix.goos }}
@@ -202,10 +173,9 @@ jobs:
         run: |
           VERSION="${{ needs.prepare.outputs.version }}"
           BUILD_DIR="build/gmove-${{ matrix.goos }}-${{ matrix.goarch }}"
-          mkdir -p "${BUILD_DIR}/tui"
+          mkdir -p "${BUILD_DIR}"
           go build -ldflags="-s -w -X 'github.com/AdmGenSameer/gmove/internal/constants.Version=${VERSION}'" \
             -o "${BUILD_DIR}/gmove" ./cmd/gmove
-          cp -r tui/dist tui/node_modules tui/package.json "${BUILD_DIR}/tui/"
           cp README.md LICENSE config.example.toml "${BUILD_DIR}/"
           tar -czf "gmove-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" -C "build" "gmove-${{ matrix.goos }}-${{ matrix.goarch }}"
 
@@ -233,12 +203,17 @@ jobs:
           pattern: archive-*
           merge-multiple: true
 
+      - name: Generate SHA-256 checksums
+        run: sha256sum gmove-*.tar.gz > checksums.txt && cat checksums.txt
+
       - name: Create GitHub Release with What's New & assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: GMOVE ${{ needs.prepare.outputs.tag }}
           body_path: release-notes.md
-          files: gmove-*.tar.gz
+          files: |
+            gmove-*.tar.gz
+            checksums.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

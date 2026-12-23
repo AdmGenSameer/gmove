@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/AdmGenSameer/gmove/internal/constants"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // Profile represents a named migration preset (e.g. "movies", "shows").
@@ -19,20 +19,20 @@ type Profile struct {
 
 // Config represents the application configuration.
 type Config struct {
-	Source                     string             `toml:"source"`
-	Remote                     string             `toml:"remote"`
-	RemotePath                 string             `toml:"remote_path"`
-	Database                   string             `toml:"database"`
-	LogFile                    string             `toml:"log_file"`
-	MinimumFreeSpaceWarningGB  int                `toml:"minimum_free_space_warning_gb"`
-	Transfers                  int                `toml:"transfers"`
-	Checkers                   int                `toml:"checkers"`
-	Retries                    int                `toml:"retries"`
-	LowLevelRetries            int                `toml:"low_level_retries"`
-	DriveChunkSize             string             `toml:"drive_chunk_size"`
-	DeleteAfterVerify          bool               `toml:"delete_after_verify"`
-	IgnoreDirs                 []string           `toml:"ignore_dirs"`
-	Profiles                   map[string]Profile `toml:"profiles"`
+	Source                    string             `toml:"source"`
+	Remote                    string             `toml:"remote"`
+	RemotePath                string             `toml:"remote_path"`
+	Database                  string             `toml:"database"`
+	LogFile                   string             `toml:"log_file"`
+	MinimumFreeSpaceWarningGB int                `toml:"minimum_free_space_warning_gb"`
+	Transfers                 int                `toml:"transfers"`
+	Checkers                  int                `toml:"checkers"`
+	Retries                   int                `toml:"retries"`
+	LowLevelRetries           int                `toml:"low_level_retries"`
+	DriveChunkSize            string             `toml:"drive_chunk_size"`
+	DeleteAfterVerify         bool               `toml:"delete_after_verify"`
+	IgnoreDirs                []string           `toml:"ignore_dirs"`
+	Profiles                  map[string]Profile `toml:"profiles"`
 }
 
 // DefaultConfig returns a configuration with sensible defaults.
@@ -135,7 +135,7 @@ func (c *Config) Validate() error {
 
 // Save writes the configuration to the specified TOML file.
 func (c *Config) Save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 
@@ -144,7 +144,7 @@ func (c *Config) Save(path string) error {
 		return fmt.Errorf("failed to marshal config to TOML: %w", err)
 	}
 
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := os.WriteFile(path, data, 0600); err != nil {
 		return fmt.Errorf("failed to write config file %s: %w", path, err)
 	}
 

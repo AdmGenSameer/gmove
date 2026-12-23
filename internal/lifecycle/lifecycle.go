@@ -5,13 +5,14 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -164,39 +165,77 @@ func Update(ctx context.Context, opts UpdateOptions) error {
 		exePath = realExe
 	}
 
-	// Look for matching release binary asset: gmove-<os>-<arch>.tar.gz
+	// Look for matching release binary asset and checksums.txt
 	expectedAsset := fmt.Sprintf("gmove-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	var downloadURL string
+	var checksumsURL string
 	for _, asset := range rel.Assets {
-		if asset.Name == expectedAsset {
+		switch asset.Name {
+		case expectedAsset:
 			downloadURL = asset.BrowserDownloadURL
-			break
+		case "checksums.txt":
+			checksumsURL = asset.BrowserDownloadURL
 		}
 	}
 
-	if downloadURL != "" {
-		fmt.Fprintf(out, "Downloading %s from %s...\n", expectedAsset, downloadURL)
-		if err := downloadAndReplaceBinary(ctx, downloadURL, exePath); err != nil {
-			fmt.Fprintf(out, "⚠ Direct binary update failed (%v). Falling back to installer...\n", err)
-			return runInstallerFallback()
-		}
-		fmt.Fprintf(out, "\n✓ Successfully updated GMOVE to %s at %s\n\n", latestTag, exePath)
-		return nil
+	if downloadURL == "" {
+		return fmt.Errorf("no pre-built asset '%s' found in release %s; update manually via:\n  curl -fsSL https://raw.githubusercontent.com/AdmGenSameer/gmove/main/install.sh -o install.sh && less install.sh && bash install.sh", expectedAsset, latestTag)
+	}
+	if checksumsURL == "" {
+		return fmt.Errorf("release %s does not include checksums.txt; refusing unverified binary update", latestTag)
 	}
 
-	// If asset not found on release, run install.sh fallback
-	fmt.Fprintf(out, "No pre-built asset '%s' found in release %s. Running source/installer fallback...\n\n", expectedAsset, latestTag)
-	return runInstallerFallback()
+	fmt.Fprintf(out, "Downloading %s and verifying SHA-256 checksum...\n", expectedAsset)
+	expectedHash, err := fetchExpectedSHA256(ctx, checksumsURL, expectedAsset)
+	if err != nil {
+		return fmt.Errorf("checksum lookup failed: %w", err)
+	}
+	if err := downloadAndReplaceBinary(ctx, downloadURL, exePath, expectedHash); err != nil {
+		return fmt.Errorf("binary update failed: %w", err)
+	}
+	fmt.Fprintf(out, "\n✓ Successfully verified and updated GMOVE to %s at %s\n\n", latestTag, exePath)
+	return nil
 }
 
-func downloadAndReplaceBinary(ctx context.Context, downloadURL, targetExe string) error {
+const maxBinarySizeBytes = 150 << 20 // 150 MiB cap for extracted binary
+
+func fetchExpectedSHA256(ctx context.Context, checksumsURL, assetName string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "gmove-updater/"+constants.Version)
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("checksums download returned status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && filepath.Base(fields[1]) == assetName {
+			return strings.ToLower(fields[0]), nil
+		}
+	}
+	return "", fmt.Errorf("checksum entry for %s not found in checksums.txt", assetName)
+}
+
+func downloadAndReplaceBinary(ctx context.Context, downloadURL, targetExe, expectedSHA256 string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "gmove-updater/"+constants.Version)
 
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: 2 * time.Minute}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -206,7 +245,17 @@ func downloadAndReplaceBinary(ctx context.Context, downloadURL, targetExe string
 		return fmt.Errorf("download returned status %d", resp.StatusCode)
 	}
 
-	gzReader, err := gzip.NewReader(resp.Body)
+	rawArchive, err := io.ReadAll(io.LimitReader(resp.Body, maxBinarySizeBytes))
+	if err != nil {
+		return fmt.Errorf("failed to read archive: %w", err)
+	}
+	sum := sha256.Sum256(rawArchive)
+	actualHash := hex.EncodeToString(sum[:])
+	if !strings.EqualFold(actualHash, expectedSHA256) {
+		return fmt.Errorf("SHA-256 mismatch (expected %s, got %s)", expectedSHA256, actualHash)
+	}
+
+	gzReader, err := gzip.NewReader(strings.NewReader(string(rawArchive)))
 	if err != nil {
 		return fmt.Errorf("failed to decompress gzip archive: %w", err)
 	}
@@ -226,9 +275,15 @@ func downloadAndReplaceBinary(ctx context.Context, downloadURL, targetExe string
 
 		baseName := filepath.Base(header.Name)
 		if baseName == "gmove" && header.Typeflag == tar.TypeReg {
-			binaryBytes, err = io.ReadAll(tarReader)
+			if header.Size > maxBinarySizeBytes {
+				return fmt.Errorf("archive binary exceeds max allowed size (%d bytes)", header.Size)
+			}
+			binaryBytes, err = io.ReadAll(io.LimitReader(tarReader, maxBinarySizeBytes+1))
 			if err != nil {
 				return fmt.Errorf("failed to read binary from archive: %w", err)
+			}
+			if int64(len(binaryBytes)) > maxBinarySizeBytes {
+				return errors.New("extracted binary exceeds max allowed size")
 			}
 			break
 		}
@@ -272,11 +327,7 @@ func downloadAndReplaceBinary(ctx context.Context, downloadURL, targetExe string
 }
 
 func runInstallerFallback() error {
-	cmd := exec.Command("bash", "-c", "curl -fsSL https://raw.githubusercontent.com/AdmGenSameer/gmove/main/install.sh | bash")
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-	return cmd.Run()
+	return errors.New("automatic remote update unavailable (refusing unverified curl|bash); inspect and run install.sh manually or rebuild from source")
 }
 
 // Uninstall safely removes the GMOVE executable and optionally purges config, DB, and logs.
@@ -344,19 +395,6 @@ func Uninstall(opts UninstallOptions) error {
 		return fmt.Errorf("failed to remove executable %s: %w", exePath, err)
 	}
 	fmt.Fprintf(out, "\n✓ Removed binary: %s\n", exePath)
-
-	// Check if ~/.local/bin/gmove or /usr/local/bin/gmove also exists and is an old binary
-	commonPaths := []string{
-		filepath.Join(os.Getenv("HOME"), ".local", "bin", "gmove"),
-		"/usr/local/bin/gmove",
-	}
-	for _, p := range commonPaths {
-		if p != exePath {
-			if _, err := os.Stat(p); err == nil {
-				_ = os.Remove(p)
-			}
-		}
-	}
 
 	// 2. Handle data / config directories
 	if opts.Purge {
